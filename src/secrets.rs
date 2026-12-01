@@ -210,15 +210,26 @@ fn run_exec(
     let mut child =
         spawn_op(&mut command).with_context(|| format!("`{reference}` could not be started"))?;
 
+    // Read on threads that report over a channel, so the deadline bounds the
+    // reads too: a background process the command started inherits its pipes
+    // and can hold them open long after the command itself has exited. A
+    // reader still waiting at the deadline is abandoned, not joined.
+    let (stdout_sender, stdout_receiver) = std::sync::mpsc::channel();
+    let (stderr_sender, stderr_receiver) = std::sync::mpsc::channel();
     let mut stdout_pipe = child.stdout.take().expect("stdout is piped");
     let mut stderr_pipe = child.stderr.take().expect("stderr is piped");
-    let stdout_reader = std::thread::spawn(move || {
+    std::thread::spawn(move || {
         let mut output = Vec::new();
-        stdout_pipe.read_to_end(&mut output).map(|_| output)
+        let read = stdout_pipe.read_to_end(&mut output).map(|_| output);
+        if let Err(std::sync::mpsc::SendError(Ok(mut abandoned))) = stdout_sender.send(read) {
+            abandoned.zeroize();
+        }
     });
-    let stderr_reader = std::thread::spawn(move || {
+    std::thread::spawn(move || {
         let mut output = Vec::new();
-        stderr_pipe.read_to_end(&mut output).map(|_| output)
+        stderr_sender
+            .send(stderr_pipe.read_to_end(&mut output).map(|_| output))
+            .ok();
     });
 
     let deadline = Instant::now() + timeout;
@@ -237,12 +248,19 @@ fn run_exec(
         std::thread::sleep(Duration::from_millis(10));
     };
 
-    let mut stdout = stdout_reader
-        .join()
-        .map_err(|_| anyhow::anyhow!("reading the output of `{reference}` panicked"))?
-        .with_context(|| format!("reading the output of `{reference}`"))?;
-    let stderr = stderr_reader
-        .join()
+    let mut stdout =
+        match stdout_receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(read) => read.with_context(|| format!("reading the output of `{reference}`"))?,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => bail!(
+                "`{reference}` did not close its output within {timeout:?}; \
+                 a process it started is still holding it"
+            ),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                bail!("reading the output of `{reference}` panicked")
+            }
+        };
+    let stderr = stderr_receiver
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
         .ok()
         .and_then(Result::ok)
         .unwrap_or_default();
@@ -2268,6 +2286,25 @@ mod tests {
             assert_eq!(
                 format!("{:#}", resolver.resolve("exec:/bin/sleep 5").unwrap_err()),
                 "`exec:/bin/sleep 5` did not finish within 200ms and was killed"
+            );
+            assert!(started.elapsed() < Duration::from_secs(3));
+        }
+
+        #[test]
+        fn test_resolve__when_a_process_it_started_holds_stdout_open__should_give_up_at_the_timeout(
+        ) {
+            let resolver = SecretResolver::new("op-not-installed")
+                .with_exec_timeout(Duration::from_millis(200));
+            let started = std::time::Instant::now();
+            assert_eq!(
+                format!(
+                    "{:#}",
+                    resolver
+                        .resolve("exec:/bin/sh -c (sleep${IFS}5)&echo${IFS}token")
+                        .unwrap_err()
+                ),
+                "`exec:/bin/sh -c (sleep${IFS}5)&echo${IFS}token` did not close its output \
+                 within 200ms; a process it started is still holding it"
             );
             assert!(started.elapsed() < Duration::from_secs(3));
         }
