@@ -38,7 +38,8 @@ base_url = "https://compute.googleapis.com"
 grant_ceiling = { secs = 300, uncapped_agents = ["prod-agent"] }
 ```
 
-`[[mcp_servers]]` take the same key. What it holds to:
+`[[mcp_servers]]` take the same key. For an upstream, the console's edit form
+(`e` on the upstreams pane) sets it too. What it holds to:
 
 - **Every `allow` on a capped target must expire within `secs`, for every agent
   it reaches that is not in `uncapped_agents`.** The check runs on every load and

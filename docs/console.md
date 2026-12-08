@@ -271,6 +271,12 @@ and `n` could not have managed between them, and why the name is not on the
 form. No credential *value* is shown, because the file holds none: what is
 prefilled is the reference.
 
+The same form sets the upstream's
+[`grant_ceiling`](agents.md#a-ceiling-on-a-targets-grants): `grant ceiling` in
+seconds, and `uncapped agents` for the agents exempt from it. Clear the ceiling
+to remove it. Saving refuses a ceiling that an existing `allow` rule already
+outlasts, and names the rule.
+
 `n` on the agents pane opens with `any target` on, so an id is all it needs:
 which upstreams an agent may address is the coarse gate in front of the ACL,
 and every call it makes is still decided by a rule or by `acl_default`. The
